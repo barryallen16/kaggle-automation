@@ -98,7 +98,7 @@ async def pull_files_from_kaggle(
         raise HTTPException(status_code=404, detail="Run not found")
 
     if async_mode and is_celery_enabled():
-        from app.tasks import pull_outputs_task
+        from tasks import pull_outputs_task
 
         task = pull_outputs_task.delay(run_id)
         return JSONResponse(

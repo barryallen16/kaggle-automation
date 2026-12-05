@@ -1,8 +1,7 @@
 from celery.result import AsyncResult
+from celery_app import celery_app
 from config import is_celery_enabled
 from fastapi import APIRouter, HTTPException
-
-from app.celery_app import celery_app
 
 router = APIRouter(prefix="/api/tasks", tags=["Tasks"])
 

@@ -194,11 +194,10 @@ class TestCeleryRedisIntegration(unittest.TestCase):
             self.assertEqual(calls, 2)
 
     def test_distributed_lock_and_beat_tasks_eager(self):
+        import tasks
+        from celery_app import celery_app
         from services.redis_client import distributed_lock
         from services.session_monitor import SessionMonitor
-
-        from app import tasks
-        from app.celery_app import celery_app
 
         with distributed_lock("account_push:u_lock", ttl_seconds=10, blocking=False) as first:
             self.assertTrue(first)
@@ -232,9 +231,8 @@ class TestCeleryRedisIntegration(unittest.TestCase):
         import database as db
         import main
         import services.kaggle_outputs as ko
+        from celery_app import celery_app
         from fastapi.testclient import TestClient
-
-        from app.celery_app import celery_app
 
         db.create_run_record(
             {

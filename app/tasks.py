@@ -2,12 +2,11 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from celery_app import celery_app
 from database import get_run_by_id, set_run_output_version
 from services import kaggle_outputs
 from services.redis_client import distributed_lock
 from services.session_monitor import SessionMonitor
-
-from app.celery_app import celery_app
 
 
 def _run_async(coro):

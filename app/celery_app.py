@@ -19,7 +19,7 @@ celery_app = Celery(
     "kaggle_automation",
     broker=broker_url,
     backend=result_backend,
-    include=["app.tasks"],
+    include=["tasks"],
 )
 
 celery_app.conf.update(
