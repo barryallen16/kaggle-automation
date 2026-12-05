@@ -9,6 +9,8 @@ It divides parameter sweeps into shards, checks the 12-hour session limit, sends
 The runner launches notebooks across one or more Kaggle accounts, passes environment variables such as `HF_TOKEN` into the kernel preamble, and injects `SHARD_ID`, `START_INDEX`, `END_INDEX`, and `TOTAL_ITEMS` for sharded sweeps.
 Before dispatching runs, it checks active GPU sessions against Kaggle's two-session cap per account and tracks the 12-hour wall-clock boundary.
 You can launch a 5-minute trial run, choose `None` (CPU), `GPU T4 x2`, or `TPU v5e-8` on free-tier accounts (or passthrough shapes like `L4`, `A100`, `H100`, `T4 High Memory`, `RTX Pro 6000`, and `TPU v6e-8`), stream logs over WebSockets, and download individual output files or zip archives.
+When `REDIS_URL` is configured, Redis caches shared account quotas, serializes concurrent GPU pushes with distributed locks, and backs a Celery worker with embedded Beat for session monitoring, stale-slot reaping, and async output pulls (`POST /api/runs/{run_id}/files/pull?async=true` + `GET /api/tasks/{task_id}`).
+When `REDIS_URL` is unset, the app falls back to its built-in single-process `asyncio` monitor.
 Optional shared-secret auth (`APP_AUTH_TOKEN`) uses HMAC-signed HttpOnly cookies or `Authorization: Bearer` headers.
 Two local agent skills live in `skills/`: `port-to-kaggle` prepares `.py` and `.ipynb` files, and `kaggle-runner` dispatches runs, streams logs, downloads outputs, and stops jobs against `kabila-aws.isroot.in` or localhost.
 The UI uses local fonts and pixel icons bundled under `app/static/` with Tailwind loaded from `cdn.tailwindcss.com`.
@@ -18,11 +20,12 @@ The UI uses local fonts and pixel icons bundled under `app/static/` with Tailwin
 ### Using Docker
 
 1. Copy `.env.example` to `.env` and set `KAGGLE_APIKEYS`, `APP_AUTH_TOKEN`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `HF_TOKEN`.
-2. Build and start the container (pass `--env-file .env` or add `env_file: .env` in `docker-compose.yml` so your secrets reach the container):
+2. Build and start the 3-service stack (`redis`, `backend`, and `celery-worker` with embedded Beat):
 ```bash
 docker compose build
-docker compose --env-file .env up
+docker compose up -d
 ```
+`docker-compose.yml` wires `REDIS_URL=redis://redis:6379/0` and `CELERY_MONITOR=1` automatically, and treats `.env` as optional (`required: false`).
 
 ### Local setup with uv
 
@@ -50,7 +53,9 @@ Override with `APP_HOST=0.0.0.0` and `APP_PORT=8000` only after setting `APP_AUT
 
 4. Open [http://localhost:8000](http://localhost:8000) in a browser and sign in with `APP_AUTH_TOKEN`.
 
-5. Run checks:
+5. Optional: to run Celery + Redis locally, start Redis (`docker compose up -d redis`), set `REDIS_URL=redis://127.0.0.1:6379/0` and `CELERY_MONITOR=1` in `.env`, and run `uv run celery -A app.celery_app.celery_app worker -B --loglevel=info` (add `--pool=solo` on Windows).
+
+6. Run checks:
 ```bash
 uv run pytest tests
 uv run ruff check .
