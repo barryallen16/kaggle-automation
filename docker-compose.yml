@@ -1,4 +1,18 @@
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: kaggle-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   backend:
     image: kaggle-auto
     pull_policy: never
@@ -10,7 +24,48 @@ services:
     ports:
       - 8000:8000
     env_file:
-      - .env
+      - path: .env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_MONITOR: "1"
     volumes:
       - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
 
+  celery-worker:
+    image: kaggle-auto
+    pull_policy: never
+    container_name: kaggle-celery-worker
+    build:
+      context: ./
+      dockerfile: Dockerfile
+      target: runner
+    command:
+      [
+        ".venv/bin/celery",
+        "-A",
+        "app.celery_app.celery_app",
+        "worker",
+        "-B",
+        "--loglevel=info",
+        "--concurrency=4",
+        "--schedule=/app/data/celerybeat-schedule",
+      ]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_MONITOR: "1"
+      PYTHONPATH: /app:/app/app
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis_data:

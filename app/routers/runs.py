@@ -16,6 +16,7 @@ from services import availability
 from services.account_manager import AccountManager
 from services.kaggle_service import KaggleService
 from services.ops_tracker import tracker
+from services.redis_client import async_distributed_lock
 
 router = APIRouter(prefix="/api/runs", tags=["Runs"])
 
@@ -124,7 +125,13 @@ async def get_run_details(run_id: str):
 async def launch_run_json(payload: LaunchRunJSONRequest):
     tracker.begin("launch_run")
     try:
-        async with KaggleService._get_account_lock(payload.account_username):
+        effective = AccountManager.resolve_effective_username(payload.account_username)
+        async with (
+            KaggleService._get_account_lock(payload.account_username),
+            async_distributed_lock(
+                f"account_push:{effective}", ttl_seconds=180, blocking_timeout=30.0
+            ),
+        ):
             capped = await _session_cap_rejection(
                 payload.account_username, payload.accelerator
             )
@@ -169,7 +176,13 @@ async def upload_and_launch(
         code_content = content_bytes.decode("utf-8", errors="ignore")
         filename = file.filename or "notebook.ipynb"
 
-        async with KaggleService._get_account_lock(account_username):
+        effective = AccountManager.resolve_effective_username(account_username)
+        async with (
+            KaggleService._get_account_lock(account_username),
+            async_distributed_lock(
+                f"account_push:{effective}", ttl_seconds=180, blocking_timeout=30.0
+            ),
+        ):
             capped = await _session_cap_rejection(account_username, accelerator)
             if capped:
                 return capped

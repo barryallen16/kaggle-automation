@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from urllib.parse import quote
 
 import auth
-from config import APP_AUTH_TOKEN, BASE_DIR
+import config
+from config import APP_AUTH_TOKEN, BASE_DIR, is_celery_enabled
 from database import init_db
 from fastapi import FastAPI, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,8 +24,10 @@ from routers import (
     ops,
     runs,
     settings,
+    tasks,
 )
 from services.account_manager import AccountManager
+from services.redis_client import get_redis, reset_redis_client
 from services.session_monitor import SessionMonitor
 
 logging.basicConfig(
@@ -49,12 +52,16 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Account auto-initialization error: {e}")
 
-    await SessionMonitor.start()
+    run_monitor = not (is_celery_enabled() and config.CELERY_MONITOR)
+    if run_monitor:
+        await SessionMonitor.start()
 
     yield
 
     logger.info("Shutting down Kaggle Automation Backend...")
-    await SessionMonitor.stop()
+    if run_monitor:
+        await SessionMonitor.stop()
+    reset_redis_client()
 
 
 app = FastAPI(
@@ -80,6 +87,7 @@ app.include_router(files.router)
 app.include_router(settings.router)
 app.include_router(kernels.router)
 app.include_router(ops.router)
+app.include_router(tasks.router)
 
 static_dir = BASE_DIR / "app" / "static"
 static_dir.mkdir(parents=True, exist_ok=True)
@@ -101,11 +109,21 @@ async def health_check():
     from config import KAGGLE_CLI_PATH
 
     cli_available = os.path.exists(KAGGLE_CLI_PATH) or bool(shutil.which("kaggle"))
+    redis_connected = False
+    r = get_redis()
+    if r is not None:
+        try:
+            redis_connected = bool(r.ping())
+        except Exception:
+            redis_connected = False
     return {
         "status": "ok",
         "service": "kaggle-nb-automation",
         "cli_available": cli_available,
         "auth_enabled": bool(APP_AUTH_TOKEN),
+        "celery_enabled": is_celery_enabled(),
+        "celery_monitor": config.CELERY_MONITOR,
+        "redis_connected": redis_connected,
     }
 
 

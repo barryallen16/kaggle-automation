@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import uuid
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +13,7 @@ from database import create_distributed_workload, update_workload_status, utcnow
 from services import availability
 from services.account_manager import AccountManager
 from services.kaggle_service import KaggleService
+from services.redis_client import async_distributed_lock
 
 logger = logging.getLogger("workload_distributor")
 
@@ -218,18 +220,67 @@ class WorkloadDistributor:
                 "error": "No Kaggle accounts selected for distribution.",
             }
         sessions_map = cls._normalize_sessions_map(sessions_per_account, accounts)
-
-        if is_gpu_accelerator(accelerator):
-            try:
-                reclaim = await cls.reclaim_slots(accounts)
-                if reclaim["cancelled"]:
-                    logger.warning(
-                        f"Reclaimed {len(reclaim['cancelled'])} lingering GPU "
-                        f"session(s): {[c['ref'] for c in reclaim['cancelled']]}"
+        gpu_launch = is_gpu_accelerator(accelerator)
+        async with AsyncExitStack() as stack:
+            if gpu_launch:
+                lock_accounts = sorted(
+                    {
+                        AccountManager.resolve_effective_username(a) or a
+                        for a in accounts
+                    }
+                )
+                for acc in lock_accounts:
+                    await stack.enter_async_context(
+                        async_distributed_lock(
+                            f"account_push:{acc}",
+                            ttl_seconds=180,
+                            blocking_timeout=30.0,
+                        )
                     )
-                    await asyncio.sleep(15)
-            except Exception as e:
-                logger.warning(f"Slot reclamation skipped: {e}")
+                try:
+                    reclaim = await cls.reclaim_slots(accounts)
+                    if reclaim["cancelled"]:
+                        logger.warning(
+                            f"Reclaimed {len(reclaim['cancelled'])} lingering GPU "
+                            f"session(s): {[c['ref'] for c in reclaim['cancelled']]}"
+                        )
+                        await asyncio.sleep(15)
+                except Exception as e:
+                    logger.warning(f"Slot reclamation skipped: {e}")
+
+            return await cls._distribute_and_launch_locked(
+                base_title=base_title,
+                code_content=code_content,
+                filename=filename,
+                accounts=accounts,
+                total_items=total_items,
+                start_offset=start_offset,
+                accelerator=accelerator,
+                enable_internet=enable_internet,
+                is_trial=is_trial,
+                timeout_seconds=timeout_seconds,
+                env_vars=env_vars,
+                sessions_map=sessions_map,
+                manual_shards=manual_shards,
+            )
+
+    @classmethod
+    async def _distribute_and_launch_locked(
+        cls,
+        base_title: str,
+        code_content: str,
+        filename: str,
+        accounts: list[str],
+        total_items: int,
+        start_offset: int,
+        accelerator: str,
+        enable_internet: bool,
+        is_trial: bool,
+        timeout_seconds: int | None,
+        env_vars: dict[str, Any] | None,
+        sessions_map: dict[str, int],
+        manual_shards: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
 
         busy = await cls._busy_gpu_sessions(accounts, is_gpu_accelerator(accelerator))
 

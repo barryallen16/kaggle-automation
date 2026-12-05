@@ -590,9 +590,13 @@ class AccountManager:
         quota = await cls.fetch_quota(username)
         save_account(acc["id"], username, acc["api_key"], quota)
         try:
+            from services.redis_client import get_redis
             from services.session_monitor import SessionMonitor
 
             SessionMonitor._quota_cache.pop(username, None)
+            r = get_redis()
+            if r is not None:
+                r.delete(f"quota:{username}")
         except Exception:
             pass
         return quota

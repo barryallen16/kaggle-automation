@@ -6,10 +6,10 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from config import LOGS_DIR, NOTEBOOKS_DIR, OUTPUTS_DIR
+from config import LOGS_DIR, NOTEBOOKS_DIR, OUTPUTS_DIR, is_celery_enabled
 from database import get_run_by_id
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from services import kaggle_outputs
 from services.kaggle_service import KaggleService
@@ -90,10 +90,26 @@ def _stopped_probe_flag(run: dict) -> bool:
 
 
 @router.post("/{run_id}/files/pull")
-async def pull_files_from_kaggle(run_id: str):
+async def pull_files_from_kaggle(
+    run_id: str, async_mode: bool = Query(False, alias="async")
+):
     run = get_run_by_id(run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+
+    if async_mode and is_celery_enabled():
+        from app.tasks import pull_outputs_task
+
+        task = pull_outputs_task.delay(run_id)
+        return JSONResponse(
+            status_code=202,
+            content={
+                "success": True,
+                "queued": True,
+                "task_id": task.id,
+                "run_id": run_id,
+            },
+        )
 
     try:
         (

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import time
@@ -23,6 +24,7 @@ from services import availability, kaggle_logs
 from services.account_manager import AccountManager
 from services.kaggle_kernel_identity import TERMINAL_KERNEL_STATUSES
 from services.kaggle_service import KaggleService
+from services.redis_client import get_redis
 from services.telegram_service import TelegramService
 
 logger = logging.getLogger("session_monitor")
@@ -48,18 +50,37 @@ class SessionMonitor:
     @classmethod
     async def _gpu_quota_exhausted(cls, account_username: str) -> bool:
         now = time.monotonic()
-        cached = cls._quota_cache.get(account_username)
-        if cached and (now - cached[0]) < cls.QUOTA_CACHE_TTL_SECONDS:
-            quota = cached[1]
-        else:
+        quota: dict[str, Any] = {}
+        r = get_redis()
+        if r is not None:
             try:
-                quota = await AccountManager.refresh_account_quota(account_username)
-            except Exception as e:
-                logger.warning(f"Quota refresh failed for @{account_username}: {e}")
+                raw = r.get(f"quota:{account_username}")
+                if raw:
+                    quota = json.loads(raw)
+            except Exception:
                 quota = {}
-            if not quota:
-                return False
-            cls._quota_cache[account_username] = (now, quota)
+        if not quota:
+            cached = cls._quota_cache.get(account_username)
+            if cached and (now - cached[0]) < cls.QUOTA_CACHE_TTL_SECONDS:
+                quota = cached[1]
+            else:
+                try:
+                    quota = await AccountManager.refresh_account_quota(account_username)
+                except Exception as e:
+                    logger.warning(f"Quota refresh failed for @{account_username}: {e}")
+                    quota = {}
+                if not quota:
+                    return False
+                cls._quota_cache[account_username] = (now, quota)
+                if r is not None:
+                    try:
+                        r.set(
+                            f"quota:{account_username}",
+                            json.dumps(quota),
+                            ex=cls.QUOTA_CACHE_TTL_SECONDS,
+                        )
+                    except Exception:
+                        pass
 
         gpu = quota.get("gpu") or {}
         used, limit = gpu.get("used"), gpu.get("limit")
@@ -103,7 +124,7 @@ class SessionMonitor:
             await asyncio.sleep(30)
 
     @classmethod
-    async def check_active_sessions(cls):
+    async def check_active_sessions(cls, reap_cancelling: bool = True):
         active_runs = get_active_runs()
         now = datetime.now(UTC)
         if active_runs:
@@ -118,13 +139,14 @@ class SessionMonitor:
 
             await asyncio.gather(*[guarded(r) for r in active_runs])
 
-        mono = time.monotonic()
-        if (mono - cls._last_cancelling_reap) >= cls.CANCELLING_REAP_INTERVAL_SECONDS:
-            cls._last_cancelling_reap = mono
-            try:
-                await cls.reap_stale_cancelling_runs(now)
-            except Exception as e:
-                logger.warning(f"Error reaping cancelling runs: {e}")
+        if reap_cancelling:
+            mono = time.monotonic()
+            if (mono - cls._last_cancelling_reap) >= cls.CANCELLING_REAP_INTERVAL_SECONDS:
+                cls._last_cancelling_reap = mono
+                try:
+                    await cls.reap_stale_cancelling_runs(now)
+                except Exception as e:
+                    logger.warning(f"Error reaping cancelling runs: {e}")
 
     @classmethod
     async def reap_stale_cancelling_runs(cls, now: datetime | None = None):

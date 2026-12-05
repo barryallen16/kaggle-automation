@@ -54,6 +54,12 @@ WARNING_BEFORE_EXPIRY_SECONDS = 3600
 TRIAL_RUN_DEFAULT_TIMEOUT = 300
 
 KAGGLE_MAX_GPU_SESSIONS_PER_ACCOUNT = 2
+REDIS_URL = (os.getenv("REDIS_URL") or "").strip()
+CELERY_MONITOR = os.getenv("CELERY_MONITOR", "0") == "1"
+
+
+def is_celery_enabled() -> bool:
+    return bool(REDIS_URL)
 
 
 def is_gpu_accelerator(accelerator: object) -> bool:
